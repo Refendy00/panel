@@ -194,6 +194,11 @@ class UsageSettings(EnvSettings):
     )
 
 
+class SSHServiceSettings(EnvSettings):
+    api_url: str = Field(default="http://127.0.0.1:8881", validation_alias="SSH_SERVICE_API_URL")
+    api_secret: str = Field(default="", validation_alias="SSH_SERVICE_SECRET")
+
+
 class JobSettings(EnvSettings):
     core_health_check_interval: int = Field(default=10, validation_alias="JOB_CORE_HEALTH_CHECK_INTERVAL")
     record_node_usages_interval: int = Field(default=30, validation_alias="JOB_RECORD_NODE_USAGES_INTERVAL")
@@ -210,6 +215,7 @@ class JobSettings(EnvSettings):
     cleanup_subscription_updates_interval: int = Field(
         default=600, validation_alias="JOB_CLEANUP_SUBSCRIPTION_UPDATES_INTERVAL"
     )
+    record_ssh_usages_interval: int = Field(default=10, validation_alias="JOB_RECORD_SSH_USAGES_INTERVAL")
 
 
 database_settings = DatabaseSettings()
@@ -225,6 +231,7 @@ logging_settings = LoggingSettings()
 auth_settings = AuthSettings()
 usage_settings = UsageSettings()
 job_settings = JobSettings()
+ssh_service_settings = SSHServiceSettings()
 
 if runtime_settings.debug and dashboard_settings.vite_base_api == "/":
     scheme = "https" if server_settings.has_ssl else "http"

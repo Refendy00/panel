@@ -1507,6 +1507,12 @@ def build_revoked_proxy_settings(db_user: User) -> dict:
         "method", "chacha20-ietf-poly1305"
     )
     proxy_settings.wireguard.peer_ips = db_user.proxy_settings.get("wireguard", {}).get("peer_ips", []) or []
+    # Revoke adalah "ganti kredensial Xray", bukan "matikan SSH": pertahankan
+    # pengaturan SSH yang lama (jangan rotasi password SSH di sini).
+    old_ssh = db_user.proxy_settings.get("ssh") or {}
+    proxy_settings.ssh.password_hash = old_ssh.get("password_hash")
+    proxy_settings.ssh.max_ip = old_ssh.get("max_ip", 2)
+    proxy_settings.ssh.enabled = old_ssh.get("enabled", True)
     return proxy_settings.dict()
 
 

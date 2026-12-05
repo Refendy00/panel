@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useAdmin } from '@/hooks/use-admin'
+import { useClipboard } from '@/hooks/use-clipboard'
 import useDirDetection from '@/hooks/use-dir-detection'
 import useDynamicErrorHandler from '@/hooks/use-dynamic-errors.ts'
 import { cn } from '@/lib/utils'
@@ -51,6 +52,7 @@ import {
   CalendarClock,
   CalendarPlus,
   ChevronDown,
+  Copy,
   EllipsisVertical,
   Fingerprint,
   Info,
@@ -62,6 +64,7 @@ import {
   PieChart,
   RefreshCcw,
   Group,
+  Terminal,
   Users,
   Pencil,
   UserRoundPlus,
@@ -478,6 +481,18 @@ function UserModal({ isDialogOpen, onOpenChange, form, editingUser, editingUserI
   // Get the expire value from the form
   const expireValue = form.watch('expire')
   const onHoldValue = form.watch('on_hold_timeout')
+
+  // SSH proxy settings (form state). `password` only ever holds a plaintext
+  // password typed/regenerated in this session; `password_hash` comes from
+  // the API when editing a user that already has SSH enabled.
+  const sshSettings = form.watch('proxy_settings.ssh')
+  const sshPasswordValue = form.watch('proxy_settings.ssh.password')
+  const sshHasPasswordHash = Boolean(sshSettings?.password_hash ?? (editingUserData as any)?.proxy_settings?.ssh?.password_hash)
+  const sshHost = typeof window !== 'undefined' ? window.location.hostname : ''
+  const sshMaxIp = sshSettings?.max_ip ?? 2
+  const sshDisplayPassword = sshPasswordValue ? String(sshPasswordValue) : ''
+  const sshHttpCustomClipboard = useClipboard({ timeout: 1500 })
+  const sshFullDetailClipboard = useClipboard({ timeout: 1500 })
 
   const displayDate = toDatePickerDisplayDate(expireValue)
   const onHoldDisplayDate = toDatePickerDisplayDate(onHoldValue)
@@ -1220,6 +1235,16 @@ function UserModal({ isDialogOpen, onOpenChange, form, editingUser, editingUserI
     return arr.join('')
   }
 
+  // Regenerate the SSH password in place (used by the accordion field and
+  // by the SSH account card). Only fills `password`; an empty password field
+  // on submit means "keep the existing hash" (see cleanProxySettings).
+  const regenerateSshPassword = React.useCallback(() => {
+    const newPassword = generatePassword()
+    form.setValue('proxy_settings.ssh.password', newPassword, { shouldDirty: true, shouldValidate: true })
+    form.trigger('proxy_settings.ssh.password')
+    handleFieldChange('proxy_settings.ssh.password', newPassword)
+  }, [form, handleFieldChange])
+
   const generateAllProxySettings = React.useCallback(() => {
     const newSettings = {
       vmess: { id: uuidv4() },
@@ -1228,6 +1253,10 @@ function UserModal({ isDialogOpen, onOpenChange, form, editingUser, editingUserI
       shadowsocks: { password: generatePassword() },
       hysteria: { auth: uuidv4() },
       masque: { password: generatePassword() },
+      // SSH must be listed here too: generateAllProxySettings replaces the
+      // whole proxy_settings object, so omitting ssh would silently delete
+      // the user's SSH settings on every "regenerate all" click.
+      ssh: { password: generatePassword(), max_ip: 2, enabled: true },
       // Keep backend-managed peer keys when regenerating the other credentials.
       wireguard: form.getValues('proxy_settings.wireguard'),
     }
@@ -1310,6 +1339,28 @@ function UserModal({ isDialogOpen, onOpenChange, form, editingUser, editingUserI
 
   const currentUsername = editingUserData?.username || form.getValues('username')
   const currentUserId = editingUserData?.id || editingUserId
+  // SSH account card values. The plaintext password only exists in form
+  // state (just typed or regenerated); the API only ever returns the hash,
+  // so after reopening the modal the card shows •••••••• instead.
+  const sshUsername = currentUsername || ''
+  const sshWsPayload = `GET / HTTP/1.1[crlf]Host: ${sshHost}[crlf]Upgrade: websocket[crlf][crlf]`
+  const sshHttpCustomFormat = `${sshHost}:80@${sshUsername}:${sshDisplayPassword}`
+  const sshFullDetailText = [
+    '==============================',
+    '   DETAIL AKUN SSH WEBSOCKET',
+    '==============================',
+    `Host / Domain : ${sshHost}`,
+    `Username      : ${sshUsername}`,
+    `Password      : ${sshDisplayPassword}`,
+    `Max Login     : ${sshMaxIp} Device`,
+    '------------------------------',
+    'Port WS HTTP  : 80',
+    'Port WS SSL   : 443',
+    'SSH Direct    : 143',
+    'SSH TLS       : 444',
+    '------------------------------',
+    `Payload WS    : ${sshWsPayload}`,
+  ].join('\n')
   const isPersianLocale = i18n.language?.toLowerCase().startsWith('fa')
   const formatMetaDate = React.useCallback(
     (value?: string | number | null) => {
@@ -2088,9 +2139,206 @@ function UserModal({ isDialogOpen, onOpenChange, form, editingUser, editingUserI
                               </FormItem>
                             )}
                           />
+                          {/* SSH */}
+                          <FormField
+                            control={form.control}
+                            name="proxy_settings.ssh.password"
+                            render={({ field }) => (
+                              <FormItem className="mb-2">
+                                <FormLabel>
+                                  {t('userDialog.proxySettings.ssh')} {t('userDialog.proxySettings.sshPassword')}
+                                </FormLabel>
+                                <FormControl>
+                                  <div dir="ltr" className={`flex items-center gap-2 ${dir === 'rtl' ? 'flex-row-reverse' : 'flex-row'}`}>
+                                    <Input
+                                      {...field}
+                                      value={field.value ?? ''}
+                                      placeholder={sshHasPasswordHash ? '••••••••' : t('userDialog.proxySettings.sshPassword')}
+                                      onChange={e => {
+                                        // Empty means "keep the existing password": store
+                                        // undefined instead of '' so the min-length rule
+                                        // does not block submit and the key is dropped
+                                        // from the payload by cleanProxySettings.
+                                        const nextValue = e.target.value || undefined
+                                        field.onChange(nextValue)
+                                        form.trigger('proxy_settings.ssh.password')
+                                        handleFieldChange('proxy_settings.ssh.password', nextValue)
+                                      }}
+                                    />
+                                    <Button
+                                      size="icon"
+                                      type="button"
+                                      variant="ghost"
+                                      onClick={e => {
+                                        e.preventDefault()
+                                        e.stopPropagation()
+                                        regenerateSshPassword()
+                                      }}
+                                      title="Generate password"
+                                    >
+                                      <RefreshCcw className="h-3 w-3" />
+                                    </Button>
+                                  </div>
+                                </FormControl>
+                                {sshHasPasswordHash && (
+                                  <FormDescription>{t('userDialog.proxySettings.sshKeepPassword', { defaultValue: 'Leave empty to keep the current password' })}</FormDescription>
+                                )}
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name="proxy_settings.ssh.max_ip"
+                            render={({ field }) => (
+                              <FormItem className="mb-2">
+                                <FormLabel>{t('userDialog.proxySettings.sshMaxIp')}</FormLabel>
+                                <FormControl>
+                                  <Input
+                                    type="number"
+                                    dir="ltr"
+                                    min={1}
+                                    max={50}
+                                    value={field.value ?? 2}
+                                    placeholder="2"
+                                    onChange={e => {
+                                      const raw = e.target.value
+                                      const parsed = raw === '' ? undefined : Math.trunc(Number(raw))
+                                      const nextValue = parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined
+                                      field.onChange(nextValue)
+                                      form.trigger('proxy_settings.ssh.max_ip')
+                                      handleFieldChange('proxy_settings.ssh.max_ip', nextValue)
+                                    }}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name="proxy_settings.ssh.enabled"
+                            render={({ field }) => (
+                              <FormItem className="mb-2 flex items-center justify-between gap-2">
+                                <FormLabel>{t('userDialog.proxySettings.sshEnabled')}</FormLabel>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value ?? true}
+                                    onCheckedChange={val => {
+                                      field.onChange(val)
+                                      form.trigger('proxy_settings.ssh.enabled')
+                                      handleFieldChange('proxy_settings.ssh.enabled', val)
+                                    }}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
                         </AccordionContent>
                       </AccordionItem>
                     </Accordion>
+                  )}
+                  {/* SSH Account Details */}
+                  {activeTab === 'groups' && editingUser && sshSettings?.enabled && (
+                    <div className="border-border rounded-(--radius) border p-4">
+                      <div className="flex items-center gap-2">
+                        <Terminal className="h-4 w-4" />
+                        <div>{t('userDialog.proxySettings.sshAccount', { defaultValue: 'SSH Account' })}</div>
+                      </div>
+                      <div className="mt-3 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">{t('userDialog.proxySettings.sshHost', { defaultValue: 'Host / Domain' })}</span>
+                          <span dir="ltr" className="font-mono break-all">
+                            {sshHost}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">{t('username', { defaultValue: 'Username' })}</span>
+                          <span dir="ltr" className="font-mono break-all">
+                            {sshUsername}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">{t('userDialog.proxySettings.sshPassword')}</span>
+                          <span dir="ltr" className="font-mono break-all">
+                            {sshDisplayPassword || '••••••••'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">{t('userDialog.proxySettings.sshMaxLogin', { defaultValue: 'Max Login' })}</span>
+                          <span dir="ltr">
+                            {sshMaxIp} {t('userDialog.proxySettings.sshDevices', { defaultValue: 'Device(s)' })}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">Port WS HTTP</span>
+                          <span dir="ltr" className="font-mono">
+                            80
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">Port WS SSL</span>
+                          <span dir="ltr" className="font-mono">
+                            443
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">SSH Direct</span>
+                          <span dir="ltr" className="font-mono">
+                            143
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">SSH TLS</span>
+                          <span dir="ltr" className="font-mono">
+                            444
+                          </span>
+                        </div>
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">{t('userDialog.proxySettings.sshPayloadWs', { defaultValue: 'WS Payload' })}</span>
+                          <span dir="ltr" className="font-mono text-right break-all">
+                            {sshWsPayload}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={!sshDisplayPassword}
+                          onClick={async () => {
+                            const ok = await sshHttpCustomClipboard.copy(sshHttpCustomFormat)
+                            if (ok) toast.success(t('copied', { defaultValue: 'Copied!' }))
+                            else toast.error(t('copyFailed', { defaultValue: 'Failed to copy' }))
+                          }}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          {t('userDialog.proxySettings.sshCopyHttpCustom', { defaultValue: 'Copy HTTP Custom Format' })}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={!sshDisplayPassword}
+                          onClick={async () => {
+                            const ok = await sshFullDetailClipboard.copy(sshFullDetailText)
+                            if (ok) toast.success(t('copied', { defaultValue: 'Copied!' }))
+                            else toast.error(t('copyFailed', { defaultValue: 'Failed to copy' }))
+                          }}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          {t('userDialog.proxySettings.sshCopyFullDetail', { defaultValue: 'Copy Full Detail' })}
+                        </Button>
+                        {!sshDisplayPassword && (
+                          <Button type="button" variant="outline" size="sm" onClick={regenerateSshPassword}>
+                            <RefreshCcw className="h-3.5 w-3.5" />
+                            {t('userDialog.proxySettings.sshRegeneratePassword', { defaultValue: 'Regenerate password' })}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
                   )}
                   {/* Next Plan Section (toggleable) */}
                   {activeTab === 'groups' && editingUser && canUseNextPlan && (

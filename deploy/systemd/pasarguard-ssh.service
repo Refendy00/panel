@@ -1,0 +1,30 @@
+# /etc/systemd/system/pasarguard-ssh.service
+#
+# PasarGuard SSH/SSH-WS Server — systemd sidecar (BLUEPRINT_V2.md §9.1).
+# Satu host dengan panel: satu file DB yang bisa dibaca langsung, tidak ada
+# jaringan antar-container, 127.0.0.1:8881 benar-benar lokal.
+#
+# Pasang:
+#   1. Build binary:  cd ssh-server && go build -o /usr/local/bin/pasarguard-ssh .
+#   2. Salin file ini ke /etc/systemd/system/pasarguard-ssh.service
+#   3. Pastikan /opt/pasarguard/.env berisi variabel SSH_* (lihat deploy/README.md)
+#   4. systemctl daemon-reload && systemctl enable --now pasarguard-ssh
+#   5. Cek: systemctl status pasarguard-ssh ; journalctl -u pasarguard-ssh -f
+[Unit]
+Description=PasarGuard SSH/SSH-WS Server
+After=network.target pasarguard.service
+Wants=pasarguard.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/pasarguard-ssh
+EnvironmentFile=/opt/pasarguard/.env
+ExecStart=/usr/local/bin/pasarguard-ssh
+Restart=on-failure
+RestartSec=5
+# Batas resource: service ini me-relay trafik semua user SSH.
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

@@ -31,6 +31,7 @@ from app.operation import OperatorType
 from app.operation.user import UserOperation
 from app.settings import general_settings, webhook_settings
 from app.utils.logger import get_logger
+from app.utils.ssh_service import kick_ssh_user
 from config import job_settings, runtime_settings
 
 logger = get_logger("review-users")
@@ -66,6 +67,9 @@ async def apply_status_changes(db: AsyncSession, users: list[User], status: User
         if status in (UserStatus.expired, UserStatus.limited):
             await update_users_status(db, plain_users, status)
         await sync_users(plain_users)
+        if status in (UserStatus.expired, UserStatus.limited, UserStatus.disabled):
+            for db_user in plain_users:
+                asyncio.create_task(kick_ssh_user(db_user.username))
         for db_user in plain_users:
             await _notify_status_change(db_user, status)
 

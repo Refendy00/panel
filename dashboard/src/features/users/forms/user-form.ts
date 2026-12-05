@@ -26,6 +26,12 @@ export const hysteriaSettingsSchema = z.object({
 export const masqueSettingsSchema = z.object({
   password: z.string().min(1).optional(),
 })
+export const sshSettingsSchema = z.object({
+  password: z.string().min(8).optional(),
+  password_hash: z.string().nullable().optional(),
+  max_ip: z.number().int().min(1).max(50).optional(),
+  enabled: z.boolean().optional(),
+})
 export const wireguardSettingsSchema = z.object({
   private_key: z.string().nullable().optional(),
   public_key: z.string().nullable().optional(),
@@ -38,6 +44,7 @@ export const proxyTableInputSchema = z.object({
   wireguard: wireguardSettingsSchema.optional(),
   hysteria: hysteriaSettingsSchema.optional(),
   masque: masqueSettingsSchema.optional(),
+  ssh: sshSettingsSchema.optional(),
 })
 
 export const userStatusCreateEnum = z.enum(['active', 'on_hold'])
@@ -130,6 +137,11 @@ export const getDefaultUserForm = async () => {
       },
       masque: {
         password: undefined,
+      },
+      ssh: {
+        password: '',
+        max_ip: 2,
+        enabled: true,
       },
     },
   } satisfies UseFormValues

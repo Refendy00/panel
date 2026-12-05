@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import UTC, datetime, datetime as dt, timedelta as td
 from typing import Literal
 
+import bcrypt
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
@@ -118,6 +119,7 @@ from app.utils.helpers import fix_datetime_timezone
 from app.utils.hwid import resolve_effective_hwid_settings
 from app.utils.jwt import create_subscription_token
 from app.utils.logger import get_logger
+from app.utils.ssh_service import kick_ssh_user
 from app.utils.system import readable_duration, readable_size
 from app.utils.wireguard import ensure_unique_wireguard_public_key, prepare_wireguard_keys
 from config import subscription_env_settings
@@ -188,6 +190,35 @@ def _resolve_enabled_user_status(user: User) -> UserStatus:
     if user.on_hold_expire_duration is not None:
         return UserStatus.on_hold
     return UserStatus.active
+
+
+def _hash_ssh_password(proxy_settings: ProxyTable, existing: ProxyTable | None) -> None:
+    """Hash password SSH yang baru dikirim; pertahankan hash lama bila tidak ada
+    password baru. Dipanggil SEBELUM proxy_settings disimpan ke DB.
+
+    - Password baru (non-kosong) -> hash bcrypt (cost 12), plaintext dibuang.
+    - Password hanya spasi -> ValueError (pemanggil mengubahnya jadi 400).
+    - Password kosong ("") diperlakukan sebagai "tidak ada password baru"
+      (nilai default form dashboard), bukan sebagai password baru.
+    - Tanpa password baru -> pertahankan hash lama dari `existing` bila ada;
+      bila tidak ada keduanya, hash yang sudah ada di `proxy_settings`
+      (mis. dari build_revoked_proxy_settings) dibiarkan apa adanya.
+    """
+    ssh = proxy_settings.ssh
+    if ssh.password:
+        if not ssh.password.strip():
+            raise ValueError("SSH password cannot be empty or whitespace only")
+        ssh.password_hash = bcrypt.hashpw(ssh.password.encode(), bcrypt.gensalt(rounds=12)).decode()
+        ssh.password = None
+    elif existing is not None and existing.ssh.password_hash:
+        # Edit tanpa ganti password: pertahankan hash lama.
+        ssh.password_hash = existing.ssh.password_hash
+        ssh.password = None
+    else:
+        # Jangan pernah menyimpan plaintext, apa pun jalurnya.
+        ssh.password = None
+    # Bila tidak ada password baru dan tidak ada hash lama -> hash tetap
+    # seperti sebelumnya (None = SSH belum aktif; Go service menolak auth).
 
 
 class UserOperation(BaseOperation):
@@ -446,8 +477,10 @@ class UserOperation(BaseOperation):
         proxy_settings: ProxyTable,
         *,
         exclude_user_id: int | None = None,
+        existing: ProxyTable | None = None,
     ) -> ProxyTable:
         try:
+            _hash_ssh_password(proxy_settings, existing)
             return await prepare_wireguard_keys(
                 db,
                 proxy_settings,
@@ -836,6 +869,7 @@ class UserOperation(BaseOperation):
             effective_groups,
             proxy_settings_to_prepare,
             exclude_user_id=db_user.id,
+            existing=current_proxy_settings,
         )
         if modified_user.proxy_settings is not None or prepared_proxy_settings.dict() != current_proxy_settings_data:
             modified_user.proxy_settings = prepared_proxy_settings
@@ -855,6 +889,10 @@ class UserOperation(BaseOperation):
         old_status = db_user.status
         if before is None:
             before = await node_payload_signature(db_user)
+        try:
+            old_ssh = ProxyTable.model_validate(db_user.proxy_settings).ssh
+        except Exception:
+            old_ssh = ProxyTable().ssh
 
         self._apply_explicit_null_hwid_limit(db_user, modified_user)
         try:
@@ -878,6 +916,26 @@ class UserOperation(BaseOperation):
             old_status_value = getattr(old_status, "value", old_status)
             new_status_value = getattr(user.status, "value", user.status)
             logger.info(f'User "{db_user.username}" status changed from "{old_status_value}" to "{new_status_value}"')
+
+        # Kick sesi SSH bila status berubah ke disabled/limited/expired, bila
+        # SSH dinonaktifkan/dihapus, atau bila password SSH diganti.
+        try:
+            new_ssh = ProxyTable.model_validate(db_user.proxy_settings).ssh
+        except Exception:
+            new_ssh = ProxyTable().ssh
+        ssh_password_changed = (
+            old_ssh.password_hash is not None
+            and new_ssh.password_hash is not None
+            and new_ssh.password_hash != old_ssh.password_hash
+        )
+        ssh_removed_or_disabled = (old_ssh.enabled and not new_ssh.enabled) or (
+            old_ssh.password_hash is not None and new_ssh.password_hash is None
+        )
+        if (
+            getattr(user.status, "value", user.status) in ("disabled", "limited", "expired")
+            and user.status != old_status
+        ) or ssh_password_changed or ssh_removed_or_disabled:
+            asyncio.create_task(kick_ssh_user(user.username))
 
         return user
 
@@ -908,6 +966,8 @@ class UserOperation(BaseOperation):
             old_status_value = getattr(old_status, "value", old_status)
             new_status_value = getattr(user.status, "value", user.status)
             logger.info(f'User "{user.username}" status changed from "{old_status_value}" to "{new_status_value}"')
+            if new_status_value == UserStatus.disabled.value:
+                asyncio.create_task(kick_ssh_user(user.username))
 
         return user
 
@@ -974,6 +1034,7 @@ class UserOperation(BaseOperation):
         await remove_user(db, db_user)
         await sync_remove_user(user)
 
+        asyncio.create_task(kick_ssh_user(user.username))
         asyncio.create_task(notification.remove_user(user, admin))
         logger.info(f'User "{db_user.username}" with id "{db_user.id}" deleted by admin "{admin.username}"')
         return {}

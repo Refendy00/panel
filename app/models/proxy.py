@@ -41,6 +41,20 @@ class HysteriaSettings(BaseModel):
 class MasqueSettings(BaseModel):
     password: str = Field(default_factory=random_password, min_length=1)
 
+
+class SSHSettings(BaseModel):
+    """Pengaturan SSH per user. Disimpan di users.proxy_settings["ssh"] (JSON).
+
+    password TIDAK PERNAH disimpan: yang disimpan hanya password_hash (bcrypt).
+    Field `password` hanya ada saat transit (dashboard -> API) dan langsung
+    di-hash di operation layer sebelum persist (lihat app/operation/user.py).
+    """
+
+    password: str | None = Field(default=None, exclude=True)
+    password_hash: str | None = Field(default=None)
+    max_ip: int = Field(default=2, ge=1, le=50)
+    enabled: bool = Field(default=True)
+
 class WireGuardPeerIPs(BaseModel):
     peer_ips: list[str] = Field(default_factory=list)
 
@@ -123,6 +137,7 @@ class ProxyTable(BaseModel):
     wireguard: WireGuardSettings = Field(default_factory=WireGuardSettings)
     hysteria: HysteriaSettings = Field(default_factory=HysteriaSettings)
     masque: MasqueSettings = Field(default_factory=MasqueSettings)
+    ssh: SSHSettings = Field(default_factory=SSHSettings)
 
     def dict(self, *, no_obj=True, **kwargs):
         if no_obj:

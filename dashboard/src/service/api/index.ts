@@ -3,7 +3,7 @@
  * Do not edit manually.
  * PasarGuardAPI
  * Unified GUI Censorship Resistant Solution
- * OpenAPI spec version: 5.5.1
+ * OpenAPI spec version: 5.6.0
  */
 import {
   useMutation,
@@ -2148,7 +2148,25 @@ export interface WireGuardSettings {
   peer_ips?: string[];
 }
 
-export interface ProxyTable {
+/**
+ * Pengaturan SSH per user. Disimpan di users.proxy_settings["ssh"] (JSON).
+ *
+ * password TIDAK PERNAH disimpan: yang disimpan hanya password_hash (bcrypt).
+ * Field `password` hanya ada saat transit (dashboard -> API) dan langsung
+ * di-hash di operation layer sebelum persist (lihat app/operation/user.py).
+ */
+export interface SSHSettingsInput {
+  password?: string | null;
+  password_hash?: string | null;
+  /**
+     * @minimum 1
+     * @maximum 50
+     */
+  max_ip?: number;
+  enabled?: boolean;
+}
+
+export interface ProxyTableInput {
   vmess?: VMessSettings;
   vless?: VlessSettings;
   trojan?: TrojanSettings;
@@ -2156,6 +2174,35 @@ export interface ProxyTable {
   wireguard?: WireGuardSettings;
   hysteria?: HysteriaSettings;
   masque?: MasqueSettings;
+  ssh?: SSHSettingsInput;
+}
+
+/**
+ * Pengaturan SSH per user. Disimpan di users.proxy_settings["ssh"] (JSON).
+ *
+ * password TIDAK PERNAH disimpan: yang disimpan hanya password_hash (bcrypt).
+ * Field `password` hanya ada saat transit (dashboard -> API) dan langsung
+ * di-hash di operation layer sebelum persist (lihat app/operation/user.py).
+ */
+export interface SSHSettingsOutput {
+  password_hash?: string | null;
+  /**
+     * @minimum 1
+     * @maximum 50
+     */
+  max_ip?: number;
+  enabled?: boolean;
+}
+
+export interface ProxyTableOutput {
+  vmess?: VMessSettings;
+  vless?: VlessSettings;
+  trojan?: TrojanSettings;
+  shadowsocks?: ShadowsocksSettings;
+  wireguard?: WireGuardSettings;
+  hysteria?: HysteriaSettings;
+  masque?: MasqueSettings;
+  ssh?: SSHSettingsOutput;
 }
 
 export interface RealityScanRequest {
@@ -2469,7 +2516,7 @@ export interface UserCountMetricStatsList {
 }
 
 export interface UserCreate {
-  proxy_settings?: ProxyTable;
+  proxy_settings?: ProxyTableInput;
   expire?: string | number | null;
   /** data_limit can be 0 or greater */
   data_limit?: number | null;
@@ -2520,7 +2567,7 @@ export interface UserIPListAll {
 }
 
 export interface UserListItem {
-  proxy_settings?: ProxyTable;
+  proxy_settings?: ProxyTableOutput;
   expire?: string | number | null;
   /** data_limit can be 0 or greater */
   data_limit?: number | null;
@@ -2547,7 +2594,7 @@ export interface UserListItem {
 }
 
 export interface UserModify {
-  proxy_settings?: ProxyTable | null;
+  proxy_settings?: ProxyTableInput | null;
   expire?: string | number | null;
   /** data_limit can be 0 or greater */
   data_limit?: number | null;
@@ -2564,7 +2611,7 @@ export interface UserModify {
 }
 
 export interface UserResponse {
-  proxy_settings?: ProxyTable;
+  proxy_settings?: ProxyTableOutput;
   expire?: string | number | null;
   /** data_limit can be 0 or greater */
   data_limit?: number | null;
